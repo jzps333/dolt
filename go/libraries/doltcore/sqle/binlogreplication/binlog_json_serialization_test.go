@@ -116,6 +116,18 @@ func TestJsonSerialization_EncodedBytes(t *testing.T) {
 				[]byte(generateLargeString(35_000)),
 			),
 		},
+		{
+			name: "object keys sorted by length first",
+			json: `{"bb": true, "c": false}`,
+			expected: []byte{0x0, 0x2, 0x0, 0x15, 0x0, 0x12, 0x0, 0x1, 0x0, 0x13, 0x0, 0x2, 0x0,
+				0x4, 0x2, 0x0, 0x4, 0x1, 0x0, 'c', 'b', 'b'},
+		},
+		{
+			name: "object key longer than 255 bytes",
+			json: fmt.Sprintf(`{%q: true}`, generateLargeString(300)),
+			expected: appendByteSlices([]byte{0x0, 0x1, 0x0, 0x37, 0x1, 0xb, 0x0, 0x2c, 0x1, 0x4, 0x1, 0x0},
+				[]byte(generateLargeString(300))),
+		},
 	}
 
 	for _, test := range tests {
@@ -245,6 +257,23 @@ func TestJsonSerialization_VitessRoundTrip(t *testing.T) {
 			expected:       "JSON_OBJECT('foo',JSON_ARRAY('bar',JSON_OBJECT('baz',JSON_OBJECT('bash',JSON_ARRAY(1.123E+00,2.234E+00)),'boo',2E+00)))",
 			expectedTypeId: jsonTypeSmallObject,
 		},
+		{
+			name:           "small object keys sorted by length first",
+			json:           `{"zip": 1, "city": 2, "state": 3, "a": 4}`,
+			expected:       "JSON_OBJECT('a',4E+00,'zip',1E+00,'city',2E+00,'state',3E+00)",
+			expectedTypeId: jsonTypeSmallObject,
+		},
+		{
+			name:           "object key longer than 255 bytes",
+			json:           fmt.Sprintf(`{%q: "foo", "bar": "baz"}`, generateLargeString(300)),
+			expected:       fmt.Sprintf(`JSON_OBJECT('bar','baz','%s','foo')`, generateLargeString(300)),
+			expectedTypeId: jsonTypeSmallObject,
+		},
+		{
+			name:        "object key longer than 65,535 bytes",
+			json:        fmt.Sprintf(`{%q: "foo"}`, generateLargeString(65_536)),
+			expectedErr: "object keys larger than 65,535 bytes not supported",
+		},
 
 		// Large Arrays
 		{
@@ -265,6 +294,14 @@ func TestJsonSerialization_VitessRoundTrip(t *testing.T) {
 				generateLargeString(33_000), generateLargeString(33_000)),
 			expectedTypeId: jsonTypeLargeObject,
 		},
+		{
+			name: "large object keys sorted by length first",
+			json: fmt.Sprintf(`{"zip": %q, "city": %q, "a": "glorp"}`,
+				generateLargeString(33_000), generateLargeString(33_000)),
+			expected: fmt.Sprintf(`JSON_OBJECT('a','glorp','zip','%s','city','%s')`,
+				generateLargeString(33_000), generateLargeString(33_000)),
+			expectedTypeId: jsonTypeLargeObject,
+		},
 	}
 
 	for _, test := range tests {
@@ -278,7 +315,7 @@ func TestJsonSerialization_VitessRoundTrip(t *testing.T) {
 			encoded, err := encodeJsonDoc(context.Background(), gmstypes.JSONDocument{Val: jsonDoc})
 
 			if test.expectedErr != "" {
-				require.Equal(t, test.expectedErr, err.Error())
+				require.EqualError(t, err, test.expectedErr)
 			} else {
 				require.NoError(t, err)
 				if test.expectedTypeId > 0 {

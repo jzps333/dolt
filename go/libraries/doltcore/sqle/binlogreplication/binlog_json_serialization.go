@@ -151,14 +151,18 @@ func encodeJsonObject(jsonObject map[string]any, largeEncoding bool) (typeId byt
 	var keysBuffer []byte
 	nextKeysOffset := calculateInitialObjectKeysOffset(len(jsonObject), largeEncoding)
 
-	// Sort the keys so that we can process the keys and values in a consistent order. MySQL seems to sort
-	// json keys internally first by length, then alphabetically, but correct replication doesn't seem to
-	// rely on matching that behavior.
+	// MySQL's binary JSON format requires object keys to be sorted first by length, then by their bytes.
+	// Readers look up keys with a binary search that depends on this order.
 	sortedKeys := make([]string, 0, len(jsonObject))
 	for key := range jsonObject {
 		sortedKeys = append(sortedKeys, key)
 	}
-	sort.Strings(sortedKeys)
+	sort.Slice(sortedKeys, func(i, j int) bool {
+		if len(sortedKeys[i]) != len(sortedKeys[j]) {
+			return len(sortedKeys[i]) < len(sortedKeys[j])
+		}
+		return sortedKeys[i] < sortedKeys[j]
+	})
 
 	// Process keys first, since value entry data depends on offsets that we don't know until we
 	// process all the keys.
@@ -167,12 +171,17 @@ func encodeJsonObject(jsonObject map[string]any, largeEncoding bool) (typeId byt
 		//       for JSON objects.
 		encodedValue := []byte(key)
 
+		// Key lengths are always stored as a uint16
+		if len(encodedValue) > math.MaxUint16 {
+			return 0, nil, fmt.Errorf("object keys larger than 65,535 bytes not supported")
+		}
+
 		if !largeEncoding && nextKeysOffset > maxOffsetSize-uint32(len(encodedValue)) {
 			return 0, nil, fmt.Errorf("offset too large for small object encoding")
 		}
 
 		keyEntriesBuffer = appendForEncoding(keyEntriesBuffer, nextKeysOffset, largeEncoding)
-		keyEntriesBuffer = append(keyEntriesBuffer, byte(len(encodedValue)), byte(len(encodedValue)<<8))
+		keyEntriesBuffer = append(keyEntriesBuffer, byte(len(encodedValue)), byte(len(encodedValue)>>8))
 		keysBuffer = append(keysBuffer, encodedValue...)
 		nextKeysOffset += uint32(len(encodedValue))
 	}
